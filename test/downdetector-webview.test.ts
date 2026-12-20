@@ -228,11 +228,11 @@ describe(checkWithBrowser.name, () => {
 	});
 });
 
-const verifyWindowsChrome = process.platform === 'win32' && process.env.GITHUB_UP_VERIFY_WINDOWS_CHROME === '1';
+const verifyChrome = process.env.GITHUB_UP_VERIFY_CHROME === '1';
 
-test.skipIf(!verifyWindowsChrome)('Windows WebView and CDP launch discovered and explicit Chrome', async () => {
+test.skipIf(!verifyChrome)('WebView and CDP launch with browser discovery and an explicit Chrome path', async () => {
 	const chromePath = findChrome();
-	if (chromePath === null) throw new Error('Chrome not installed on the Windows runner');
+	if (chromePath === null) throw new Error('Chrome not found on this runner');
 
 	const fixture = Bun.serve({
 		hostname: '127.0.0.1',

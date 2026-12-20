@@ -2,7 +2,11 @@
 name: Chrome Webview (bun)
 on:
   pull_request:
-    branches: [**/*webview*/**]
+    paths:
+      - '.github/workflows/chrome-webview.yml'
+      - 'src/lib/downdetector.ts'
+      - 'src/lib/downdetector/**'
+      - 'test/downdetector-webview.test.ts'
 permissions:
   contents: read
 jobs:
@@ -10,11 +14,12 @@ jobs:
     runs-on: ${{ matrix.runsOn }}
     timeout-minutes: 5
     strategy:
+      fail-fast: false
       matrix:
         bun: ['1.4.0', '1.5.0']
         runsOn: [ubuntu-latest, windows-latest, macos-latest]
     env:
-      GITHUB_UP_VERIFY_WINDOWS_CHROME: '1'
+      GITHUB_UP_VERIFY_CHROME: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
