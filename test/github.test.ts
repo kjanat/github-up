@@ -1,8 +1,63 @@
 import { describe, expect, test } from 'bun:test';
 
 import { checkGitHubSource, summarizeExitCode } from '#github-up/cli/status';
-import { checkGitHub } from '#github-up';
+import { checkGitHub, fetchGitHubSummary } from '#github-up';
 import { cacheControlHeader, withSummaryBody, withSummaryFixture } from '#test/support/statuspage-fixture.ts';
+
+test('a summary caller can cancel its own fetch and inspect the transport cause', async () => {
+	const controller = new AbortController();
+	const cause = new TypeError('fetch failed', { cause: new Error('socket reset') });
+	const result = await fetchGitHubSummary({
+		signal: controller.signal,
+		fetch: async (url, init) => {
+			expect(url.href).toBe('https://www.githubstatus.com/api/v2/summary.json');
+			expect(init?.signal).toBe(controller.signal);
+			controller.abort(cause);
+			throw init?.signal?.reason;
+		},
+	});
+	expect(result).toMatchObject({ kind: 'unknown', step: 'connect', cause });
+});
+
+test('the summary result distinguishes a failed response body from malformed JSON', async () => {
+	const cause = new Error('connection reset mid-body');
+	const broken = new Response(new ReadableStream({ start: (stream) => stream.error(cause) }));
+	expect(await fetchGitHubSummary({ fetch: async () => broken })).toMatchObject({
+		kind: 'unknown', step: 'read', status: 200, cause,
+	});
+	expect(await fetchGitHubSummary({ fetch: async () => new Response('{') })).toMatchObject({
+		kind: 'unknown', step: 'parse', status: 200, cause: expect.any(SyntaxError),
+	});
+});
+
+test('preserves a read failure on an HTTP error response', async () => {
+	const cause = new DOMException('deadline expired', 'AbortError');
+	const response = new Response(new ReadableStream({
+		start: (stream) => stream.error(cause),
+	}), { status: 503, statusText: 'Service Unavailable', headers: { 'retry-after': '30' } });
+
+	const result = await fetchGitHubSummary({ fetch: async () => response });
+	expect(result).toMatchObject({
+		kind: 'unknown',
+		step: 'read',
+		status: 503,
+		reason: 'Request failed with status code 503: Service Unavailable',
+	});
+	expect(result.headers?.get('retry-after')).toBe('30');
+	if (result.kind === 'unknown') expect(result.cause).toBe(cause);
+});
+
+test('reports an HTTP error when the error body was read successfully', async () => {
+	const result = await fetchGitHubSummary({
+		fetch: async () => new Response('try again later', { status: 503 }),
+	});
+	expect(result).toMatchObject({
+		kind: 'unknown',
+		step: 'http',
+		status: 503,
+		reason: 'Request failed with status code 503: try again later',
+	});
+});
 
 describe('checkGitHub', () => {
 	test('passes the URL and signal to an injected Fetch and preserves the transport cause', async () => {
