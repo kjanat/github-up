@@ -122,7 +122,7 @@ async function checkWithWebView(
 		await withTimeout(view.navigate(url), timeoutMs);
 		// Allow polling to finish normally, but bound a stuck evaluate() call.
 		const result = await withTimeout(
-			pollPogoSnapshotFromEvaluate((expression) => view.evaluate(expression), timeoutMs),
+			pollPogoSnapshotFromEvaluate((expression) => view.evaluate(expression).catch(() => null), timeoutMs),
 			timeoutMs + 5_000,
 		);
 
