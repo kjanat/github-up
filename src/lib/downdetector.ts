@@ -2,7 +2,7 @@ import { DOWNDETECTOR_URL } from '#github-up/lib/constants';
 import { openCdpTarget } from '#github-up/lib/downdetector/cdp';
 import { cleanupBrowser, findChrome, launchBrowser } from '#github-up/lib/downdetector/chrome';
 import { detectPossibleProblemsNote, pollPogoSnapshot } from '#github-up/lib/downdetector/snapshot';
-import { checkDownDetectorWithWebView, hasBunWebView } from '#github-up/lib/downdetector/webview';
+import { checkDownDetectorWithWebView, hasBunWebView, type WebViewResult } from '#github-up/lib/downdetector/webview';
 import type { Signal } from '#github-up/types';
 
 /** Checks the status of GitHub on Downdetector.
@@ -18,12 +18,31 @@ import type { Signal } from '#github-up/types';
  * @see {@link https://downdetector.com/status/github/} for the target page.
  */
 async function check(chromePath?: string): Promise<Signal> {
-	// A Bun runtime without WebView support (older Bun) falls through to the
-	// CDP path below, which works fine under Bun when a Chromium exists.
-	if (hasBunWebView()) {
-		return checkDownDetectorWithWebView(DOWNDETECTOR_URL, chromePath);
-	}
+	return checkWithBrowser(DOWNDETECTOR_URL, chromePath);
+}
 
+async function checkWithBrowser(
+	url: string,
+	chromePath?: string,
+	webView: ((url: string, chromePath?: string) => Promise<WebViewResult>) | undefined = hasBunWebView()
+		? checkDownDetectorWithWebView
+		: undefined,
+	cdp = checkWithCdp,
+): Promise<Signal> {
+	if (webView === undefined) return cdp(url, chromePath);
+
+	const result = await webView(url, chromePath);
+	if (result.ok || !('retryWithCdp' in result)) return result;
+
+	const fallback = await cdp(url, chromePath);
+	if (fallback.ok) return fallback;
+
+	return { ok: false, error: `Bun.WebView: ${result.error}; Chrome/CDP: ${fallback.error}` };
+}
+
+const CDP_ATTEMPT_TIMEOUT_MS = 40_000;
+
+async function checkWithCdp(url: string, chromePath?: string): Promise<Signal> {
 	const chrome = findChrome(chromePath);
 	if (chrome === null) {
 		return {
@@ -32,7 +51,8 @@ async function check(chromePath?: string): Promise<Signal> {
 		};
 	}
 
-	const launched = await launchBrowser(chrome);
+	const signal = AbortSignal.timeout(CDP_ATTEMPT_TIMEOUT_MS);
+	const launched = await launchBrowser(chrome, signal);
 	if (!launched.ok) {
 		return launched;
 	}
@@ -41,14 +61,15 @@ async function check(chromePath?: string): Promise<Signal> {
 		browser: { proc, userDataDir, base },
 	} = launched;
 
+	let closeTarget: (() => void) | undefined;
 	try {
-		const target = await openCdpTarget(base, DOWNDETECTOR_URL);
+		const target = await openCdpTarget(base, url, signal);
 		if (!target.ok) {
 			return target;
 		}
 
-		const result = await pollPogoSnapshot(target.send, 20000);
-		target.close();
+		closeTarget = target.close;
+		const result = await pollPogoSnapshot(target.send, 20_000, signal);
 
 		if (result === null) {
 			return { ok: false, error: 'CF challenge not cleared in time' };
@@ -72,11 +93,16 @@ async function check(chromePath?: string): Promise<Signal> {
 
 		return { ok: true, down: false };
 	} catch (error) {
+		if (signal.aborted) return { ok: false, error: 'Chrome/CDP check timed out' };
 		const message = error instanceof Error ? error.message : String(error);
 		return { ok: false, error: message };
 	} finally {
-		cleanupBrowser(proc, userDataDir);
+		try {
+			closeTarget?.();
+		} finally {
+			cleanupBrowser(proc, userDataDir);
+		}
 	}
 }
 
-export { check as checkDownDetector, check as default };
+export { check as checkDownDetector, check as default, checkWithBrowser };

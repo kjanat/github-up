@@ -1,0 +1,30 @@
+---
+name: Chrome Webview (bun)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/chrome-webview.yml'
+      - 'src/lib/downdetector.ts'
+      - 'src/lib/constants.ts'
+      - 'src/lib/downdetector/**'
+      - 'test/downdetector-webview.test.ts'
+      - 'test/downdetector-cdp.test.ts'
+      - 'test/downdetector-chrome.test.ts'
+permissions:
+  contents: read
+jobs:
+  webview:
+    runs-on: ${{ matrix.runsOn }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        bun: ['1.4.0', '1.5.0']
+        runsOn: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      GITHUB_UP_VERIFY_CHROME: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: "${{ matrix.bun }}" }
+      - run: bun test test/downdetector-*.test.ts

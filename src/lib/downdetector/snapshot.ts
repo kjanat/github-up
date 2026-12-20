@@ -20,9 +20,7 @@ type PogoSnapshotResult =
 
 type PageEvaluate = (expression: string) => Promise<unknown>;
 
-/** Page-side expression producing a {@linkcode PogoSnapshot}. Exported so the
- * inline worker source in webview.ts (which can't import this module)
- * interpolates this exact expression instead of duplicating it. */
+/** Page-side expression producing a {@linkcode PogoSnapshot}. */
 const POGO_SNAPSHOT_EXPRESSION = `({
 	title: document.title,
 	pogo: window.PogoConfig ?? null,
@@ -95,6 +93,7 @@ function isPogoSnapshot(value: unknown): value is PogoSnapshot {
 /** Polls the page for a snapshot of the Pogo configuration and page heading within a specified timeout.
  * @param send - A function to send CDP commands.
  * @param timeoutMs - The maximum time to wait for a valid snapshot, in milliseconds.
+ * @param signal - The deadline for the whole Chrome/CDP attempt.
  * @returns A promise that resolves to an object containing the Pogo
  * configuration and page heading if a valid snapshot is found,
  * or `null` if the timeout is reached without finding a valid snapshot.
@@ -102,28 +101,34 @@ function isPogoSnapshot(value: unknown): value is PogoSnapshot {
 async function pollPogoSnapshot(
 	send: CdpSend,
 	timeoutMs: number,
+	signal: AbortSignal,
 ): Promise<PogoSnapshotResult | null> {
 	await send('Runtime.enable');
 
-	return pollPogoSnapshotFromEvaluate(async (expression) => {
-		const response = await send('Runtime.evaluate', {
-			expression: `JSON.stringify(${expression})`,
-			returnByValue: true,
-		});
+	return pollPogoSnapshotFromEvaluate(
+		async (expression) => {
+			const response = await send('Runtime.evaluate', {
+				expression: `JSON.stringify(${expression})`,
+				returnByValue: true,
+			});
 
-		if (!isCdpEvalResult(response)) return null;
+			if (!isCdpEvalResult(response)) return null;
 
-		try {
-			return JSON.parse(response.result.result.value) as unknown;
-		} catch {
-			return null;
-		}
-	}, timeoutMs);
+			try {
+				return JSON.parse(response.result.result.value) as unknown;
+			} catch {
+				return null;
+			}
+		},
+		timeoutMs,
+		signal,
+	);
 }
 
 async function pollPogoSnapshotFromEvaluate(
 	evaluate: PageEvaluate,
 	timeoutMs: number,
+	signal?: AbortSignal,
 ): Promise<PogoSnapshotResult | null> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
@@ -136,7 +141,7 @@ async function pollPogoSnapshotFromEvaluate(
 			return { kind: 'status', pogo: snapshot.pogo, heading: snapshot.h1 };
 		}
 
-		await setTimeout(700);
+		await setTimeout(700, undefined, { signal });
 	}
 
 	return null;
@@ -157,4 +162,4 @@ function detectPossibleProblemsNote(
 		: undefined;
 }
 
-export { detectPossibleProblemsNote, POGO_SNAPSHOT_EXPRESSION, pollPogoSnapshot, pollPogoSnapshotFromEvaluate, POSSIBLE_PROBLEMS_PATTERN };
+export { detectPossibleProblemsNote, pollPogoSnapshot, pollPogoSnapshotFromEvaluate };
