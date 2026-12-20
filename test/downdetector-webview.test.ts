@@ -219,6 +219,32 @@ describe(checkWithBrowser.name, () => {
 		expect(result).toEqual({ ok: false, error: 'Bun.WebView: navigation failed; Chrome/CDP: no Chrome' });
 	});
 
+	test('retries a temporary WebView evaluation error without falling back to CDP', async () => {
+		let evaluations = 0;
+		class PendingPage {
+			async navigate(): Promise<void> {}
+
+			async evaluate(): Promise<unknown> {
+				evaluations++;
+				if (evaluations === 1) throw new Error('page is still navigating');
+				return { title: 'GitHub status', h1: 'GitHub', pogo: { outage: false } };
+			}
+
+			close(): void {}
+		}
+
+		const result = await checkWithBrowser(
+			url,
+			undefined,
+			(target, chrome) => checkWithWebView(PendingPage, target, chrome),
+			async () => {
+				throw new Error('CDP must not be called for a transient evaluation error');
+			},
+		);
+		expect(result).toEqual({ ok: true, down: false });
+		expect(evaluations).toBe(2);
+	});
+
 	test('does not launch a second browser when the site reports a challenge', async () => {
 		const challenge = { ok: false, error: 'Cloudflare challenge page' } as const;
 		const result = await checkWithBrowser(url, undefined, async () => challenge, async () => {
