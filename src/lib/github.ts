@@ -37,65 +37,81 @@ function isSummary(value: unknown): value is Summary {
 		&& value.incidents.every(isIncident);
 }
 
-function errorMessage(cause: unknown): string {
+interface GitHubSummaryOptions extends CheckGitHubOptions {
+	baseUrl?: string | URL;
+	headers?: HeadersInit;
+}
+
+type GitHubSummaryResult =
+	| { kind: 'ok'; status: number; headers: Headers; summary: unknown }
+	| { kind: 'unknown'; step: 'connect'; reason: string; cause: unknown; status?: never; headers?: never }
+	| { kind: 'unknown'; step: 'http'; reason: string; status: number; headers: Headers; cause?: never }
+	| { kind: 'unknown'; step: 'read' | 'parse'; reason: string; status: number; headers: Headers; cause: unknown };
+
+function errorReason(cause: unknown): string {
 	return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** Checks GitHub's Statuspage. Cancellation and other failures resolve to an unknown result. */
-async function check(
-	baseUrl: string | URL = GITHUB_STATUS_BASE,
-	{ fetch: fetchImplementation, signal }: CheckGitHubOptions = {},
-): Promise<Result> {
+/** Fetch the public summary. Callers with their own schema can validate the JSON. */
+async function fetchGitHubSummary({
+	baseUrl = GITHUB_STATUS_BASE,
+	fetch: transport,
+	signal,
+	headers: requestHeaders,
+}: GitHubSummaryOptions = {}): Promise<GitHubSummaryResult> {
 	let response: Response;
 	try {
 		signal?.throwIfAborted();
 		const url = new URL(StatusAPIEndpoints.summary(), baseUrl);
-		const init = signal ? { signal } : undefined;
-		response = fetchImplementation ? await fetchImplementation(url, init) : await fetch(url, init);
+		const init = signal || requestHeaders ? { signal, headers: requestHeaders } : undefined;
+		response = transport ? await transport(url, init) : await fetch(url, init);
 	} catch (cause) {
-		return { kind: 'unknown', reason: errorMessage(cause), failure: { stage: 'request', cause } };
+		return { kind: 'unknown', step: 'connect', reason: errorReason(cause), cause };
 	}
 
-	const { headers, status, statusText } = response;
+	const { status, statusText, headers } = response;
 	let body: string;
 	try {
 		body = await response.text();
 	} catch (cause) {
-		return {
-			headers,
-			kind: 'unknown',
-			reason: response.ok ? errorMessage(cause) : `Request failed with status code ${status}: ${statusText}`,
-			failure: { stage: 'body', status, cause },
-		};
+		const reason = response.ok ? errorReason(cause) : `Request failed with status code ${status}: ${statusText}`;
+		return { kind: 'unknown', step: 'read', reason, status, headers, cause };
 	}
 
 	if (!response.ok) {
 		const message = body.length > 0 ? `: ${body}` : '';
-		return {
-			headers,
-			kind: 'unknown',
-			reason: `Request failed with status code ${status}${message}`,
-			failure: { stage: 'http', status },
-		};
+		return { kind: 'unknown', step: 'http', reason: `Request failed with status code ${status}${message}`, status, headers };
 	}
 
-	let parsed: unknown;
 	try {
-		parsed = JSON.parse(body);
+		const summary: unknown = JSON.parse(body);
+		return { kind: 'ok', summary, status, headers };
 	} catch (cause) {
-		return { headers, kind: 'unknown', reason: errorMessage(cause), failure: { stage: 'json', cause } };
+		return { kind: 'unknown', step: 'parse', reason: errorReason(cause), status, headers, cause };
 	}
-
-	if (!isSummary(parsed)) {
-		return {
-			headers,
-			kind: 'unknown',
-			reason: 'unexpected response shape from status API',
-			failure: { stage: 'summary' },
-		};
-	}
-
-	return { headers, kind: 'ok', summary: parsed };
 }
 
-export { check as checkGitHub, check as default };
+/** Checks GitHub's Statuspage with the schema used by the CLI and browser. */
+async function check(baseUrl: string | URL = GITHUB_STATUS_BASE, options: CheckGitHubOptions = {}): Promise<Result> {
+	const fetched = await fetchGitHubSummary({ baseUrl, fetch: options.fetch, signal: options.signal });
+	if (fetched.kind === 'unknown') {
+		const { reason, headers, cause } = fetched;
+		switch (fetched.step) {
+			case 'connect':
+				return { kind: 'unknown', reason, failure: { stage: 'request', cause } };
+			case 'http':
+				return { kind: 'unknown', reason, headers, failure: { stage: 'http', status: fetched.status } };
+			case 'read':
+				return { kind: 'unknown', reason, headers, failure: { stage: 'body', status: fetched.status, cause } };
+			case 'parse':
+				return { kind: 'unknown', reason, headers, failure: { stage: 'json', cause } };
+		}
+	}
+	const { summary, headers } = fetched;
+	return isSummary(summary)
+		? { kind: 'ok', summary, headers }
+		: { kind: 'unknown', reason: 'unexpected response shape from status API', headers, failure: { stage: 'summary' } };
+}
+
+export { check as checkGitHub, check as default, fetchGitHubSummary };
+export type { GitHubSummaryOptions, GitHubSummaryResult };
