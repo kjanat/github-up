@@ -144,6 +144,22 @@ if (result.kind === "ok") {
 }
 ```
 
+Pass a signal when the check has a deadline. Use `reason` for display and
+`failure.stage` to decide how to handle an unknown result.
+
+```typescript
+const result = await checkGitHub(undefined, {
+  signal: AbortSignal.timeout(2_000),
+});
+
+if (result.kind === "unknown" && result.failure.stage === "request") {
+  console.error(result.reason, result.failure.cause);
+}
+```
+
+The first argument can override the Statuspage base URL. The second can also
+provide a custom `fetch` that honors the signal.
+
 ## the numbers
 
 exit code = how bad. set every run (not just `--quiet`), worst source win.
