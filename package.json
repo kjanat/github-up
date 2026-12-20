@@ -57,7 +57,7 @@
 		"build": "bun --bun build.ts",
 		"build:watch": "runner build --watch",
 		"check": "biome check",
-		"fmt": "bunx dprint fmt",
+		"fmt": "bunx @kjanat/fmt",
 		"lint": "biome lint",
 		"local": "bun run build -l warn && bun link",
 		"prepublishOnly": "bun run build -l warn",
@@ -73,12 +73,12 @@
 		"publish:pkg-pr-new": "bunx pkg-pr-new publish --bun --bin --packageManager=npm,bun,pnpm"
 	},
 	"dependencies": {
-		"@kjanat/dreamcli": "^3.0.1",
-		"ansispeck": "^0.4.1"
+		"@kjanat/dreamcli": "^5.9",
+		"ansispeck": "^0.4.3"
 	},
 	"devDependencies": {
 		"@biomejs/biome": ">=2.5.5",
-		"@types/bun": "^1.3",
+		"@types/bun": "^1.5",
 		"@types/node": "^26",
 		"runner-run": "^0.28.0",
 		"statuspage.io": "^3.5",
@@ -87,26 +87,24 @@
 	},
 	"packageManager": "bun@1.5.0",
 	"engines": {
-		"bun": "1.5.0",
+		"bun": ">=1.5",
 		"node": ">=22.18"
 	},
 	"devEngines": {
 		"packageManager": [
 			{
 				"name": "bun",
+				"version": "1.5.0",
 				"onFail": "warn"
 			}
 		],
 		"runtime": [
 			{
 				"name": "bun",
+				"version": "1.5.0",
 				"onFail": "ignore"
 			}
 		]
-	},
-	"volta": {
-		"node": "26.5.0",
-		"npm": "11.21.3"
 	},
 	"publishConfig": {
 		"access": "public",
