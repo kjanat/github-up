@@ -1,10 +1,143 @@
 import { describe, expect, test } from 'bun:test';
 
 import { checkGitHubSource, summarizeExitCode } from '#github-up/cli/status';
-import { checkGitHub } from '#github-up/lib/github';
+import { checkGitHub } from '#github-up';
 import { cacheControlHeader, withSummaryBody, withSummaryFixture } from '#test/support/statuspage-fixture.ts';
 
 describe('checkGitHub', () => {
+	test('passes the URL and signal to an injected Fetch and preserves the transport cause', async () => {
+		const { signal } = new AbortController();
+		const transport = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' });
+		const cause = new TypeError('fetch failed', { cause: transport });
+
+		const result = await checkGitHub(undefined, {
+			signal,
+			fetch: async (url, init) => {
+				expect(url.href).toBe('https://www.githubstatus.com/api/v2/summary.json');
+				expect(init?.signal).toBe(signal);
+				throw cause;
+			},
+		});
+
+		expect(result).toMatchObject({ kind: 'unknown', reason: 'fetch failed', failure: { stage: 'request' } });
+		if (result.kind === 'unknown' && result.failure.stage === 'request') {
+			expect(result.failure.cause).toBe(cause);
+			expect(cause.cause).toBe(transport);
+		}
+	});
+
+	test('does not call Fetch if the signal was already aborted', async () => {
+		const cause = new Error('page deadline');
+		let calls = 0;
+		const result = await checkGitHub(undefined, {
+			signal: AbortSignal.abort(cause),
+			fetch: async () => {
+				calls++;
+				return new Response();
+			},
+		});
+
+		expect(calls).toBe(0);
+		expect(result).toEqual({ kind: 'unknown', reason: 'page deadline', failure: { stage: 'request', cause } });
+	});
+
+	test('aborts a pending request through global Fetch', async () => {
+		const controller = new AbortController();
+		const received = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<Response>();
+		const server = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: () => {
+				received.resolve();
+				return release.promise;
+			},
+		});
+		try {
+			const pending = checkGitHub(server.url, { signal: controller.signal });
+			await received.promise;
+			controller.abort();
+			expect(await pending).toMatchObject({
+				kind: 'unknown',
+				failure: { stage: 'request', cause: expect.objectContaining({ name: 'AbortError' }) },
+			});
+		} finally {
+			release.resolve(new Response());
+			await server.stop(true);
+		}
+	});
+
+	test('aborts a response after Fetch returns headers', async () => {
+		const controller = new AbortController();
+		const server = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: () => new Response(new ReadableStream({
+				start(stream) {
+					stream.enqueue(new TextEncoder().encode('{"status":'));
+				},
+			}), { headers: { 'content-type': 'application/json' } }),
+		});
+		try {
+			const result = await checkGitHub(server.url, {
+				signal: controller.signal,
+				fetch: async (url, init) => {
+					const response = await fetch(url, init);
+					setTimeout(() => controller.abort(), 0);
+					return response;
+				},
+			});
+			expect(result).toMatchObject({
+				kind: 'unknown',
+				failure: { stage: 'body', cause: expect.objectContaining({ name: 'AbortError' }) },
+			});
+			expect(result.headers?.get('content-type')).toBe('application/json');
+		} finally {
+			await server.stop(true);
+		}
+	});
+
+	test('preserves a body-read failure and the response headers', async () => {
+		const cause = new Error('stream interrupted');
+		const response = new Response(new ReadableStream({
+			pull(stream) {
+				stream.error(cause);
+			},
+		}), { headers: { 'cache-control': 'no-cache' } });
+
+		const result = await checkGitHub(undefined, { fetch: async () => response });
+		expect(result).toMatchObject({
+			kind: 'unknown',
+			reason: 'stream interrupted',
+			failure: { stage: 'body', status: 200 },
+		});
+		expect(result.headers).toBe(response.headers);
+		if (result.kind === 'unknown' && result.failure.stage === 'body') {
+			expect(result.failure.cause).toBe(cause);
+		}
+	});
+
+	test('reports malformed JSON separately from an invalid summary', async () => {
+		const response = new Response('not json');
+		const result = await checkGitHub(undefined, { fetch: async () => response });
+		expect(result).toMatchObject({
+			kind: 'unknown',
+			failure: { stage: 'json', cause: expect.any(SyntaxError) },
+		});
+		expect(result.headers).toBe(response.headers);
+	});
+
+	test('reports HTTP status without attempting to parse the error body', async () => {
+		const response = new Response('try again later', { status: 503 });
+		const result = await checkGitHub(undefined, { fetch: async () => response });
+		expect(result).toEqual({
+			headers: response.headers,
+			kind: 'unknown',
+			reason: 'Request failed with status code 503: try again later',
+			failure: { stage: 'http', status: 503 },
+		});
+	});
+
 	test('parses the down fixture summary', async () => {
 		await withSummaryFixture('github-down.json', async (server) => {
 			const result = await checkGitHub(server.baseUrl);
@@ -35,6 +168,7 @@ describe('checkGitHub', () => {
 			expect(result).toMatchObject({
 				kind: 'unknown',
 				reason: 'unexpected response shape from status API',
+				failure: { stage: 'summary' },
 			});
 		});
 	});

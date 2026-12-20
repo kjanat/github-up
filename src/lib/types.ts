@@ -49,6 +49,22 @@ type Signal =
 		error: string;
 	};
 
+/** Overrides for the GitHub Status request. */
+type CheckGitHubOptions = {
+	/** Cancels the request and response-body read. */
+	signal?: AbortSignal;
+	/** Defaults to global Fetch. A custom implementation must honor the signal. */
+	fetch?: (url: URL, init?: RequestInit) => Promise<Response>;
+};
+
+/** The failed stage, with the original error or rejection value when available. */
+type CheckGitHubFailure =
+	| { stage: 'request'; cause: unknown }
+	| { stage: 'body'; status: number; cause: unknown }
+	| { stage: 'json'; cause: unknown }
+	| { stage: 'summary' }
+	| { stage: 'http'; status: number };
+
 /** The result of a status check. */
 type Result =
 	| {
@@ -68,8 +84,10 @@ type Result =
 		kind: 'unknown';
 		/** The reason for the unknown state. */
 		reason: string;
+		/** Structured failure details for callers that need more than the message. */
+		failure: CheckGitHubFailure;
 	};
 
-export type { ComponentStatus, IncidentImpactValue, IncidentStatusValue, Indicator, Result, Signal };
+export type { CheckGitHubFailure, CheckGitHubOptions, ComponentStatus, IncidentImpactValue, IncidentStatusValue, Indicator, Result, Signal };
 
 export type { Component, Incident, Summary } from 'statuspage.io';
