@@ -33,8 +33,10 @@ type BunGlobal = {
 	WebView?: unknown;
 };
 
+type WebViewResult = Signal | { ok: false; error: string; retryWithCdp: true };
+
 type WebViewWorkerMessage =
-	| { type: 'result'; result: Signal }
+	| { type: 'result'; result: WebViewResult }
 	| { type: 'error'; error: string };
 
 const WEBVIEW_WIDTH = 1920;
@@ -117,14 +119,14 @@ async function pollPogoSnapshot(view) {
 async function check(url, chromePath) {
 	const WebView = globalThis.Bun?.WebView;
 	if (typeof WebView !== 'function') {
-		return { ok: false, error: 'Bun.WebView is unavailable; upgrade Bun or run with Node' };
+		return { ok: false, error: 'Bun.WebView is unavailable; upgrade Bun or run with Node', retryWithCdp: true };
 	}
 
 	let view;
 	try {
 		view = new WebView(webViewOptions(chromePath));
 	} catch (error) {
-		return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		return { ok: false, error: error instanceof Error ? error.message : String(error), retryWithCdp: true };
 	}
 
 	try {
@@ -141,7 +143,7 @@ async function check(url, chromePath) {
 		}
 		return { ok: true, down: false };
 	} catch (error) {
-		return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		return { ok: false, error: error instanceof Error ? error.message : String(error), retryWithCdp: true };
 	} finally {
 		view?.close();
 	}
@@ -210,13 +212,13 @@ async function checkWithWebView(
 	WebView: WebViewConstructor,
 	url: string,
 	chromePath?: string,
-): Promise<Signal> {
+): Promise<WebViewResult> {
 	let view: WebView;
 	try {
 		view = new WebView(webViewOptions(chromePath));
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, error: message };
+		return { ok: false, error: message, retryWithCdp: true };
 	}
 
 	try {
@@ -249,7 +251,7 @@ async function checkWithWebView(
 		return { ok: true, down: false };
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, error: message };
+		return { ok: false, error: message, retryWithCdp: true };
 	} finally {
 		view.close();
 	}
@@ -267,20 +269,20 @@ async function checkWithWebViewWorker(
 	url: string,
 	chromePath?: string,
 	timeoutMs = WEBVIEW_WORKER_TIMEOUT_MS,
-): Promise<Signal> {
+): Promise<WebViewResult> {
 	let worker: Worker;
 	try {
 		worker = createWebViewWorker();
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
-		return { ok: false, error: message };
+		return { ok: false, error: message, retryWithCdp: true };
 	}
 
 	try {
-		return await new Promise<Signal>((resolve) => {
+		return await new Promise<WebViewResult>((resolve) => {
 			const timer = setTimeout(() => {
 				void worker.terminate();
-				resolve({ ok: false, error: 'Bun.WebView timed out' });
+				resolve({ ok: false, error: 'Bun.WebView timed out', retryWithCdp: true });
 			}, timeoutMs);
 
 			worker.onmessage = (event: MessageEvent<WebViewWorkerMessage>) => {
@@ -293,13 +295,13 @@ async function checkWithWebViewWorker(
 					return;
 				}
 
-				resolve({ ok: false, error: message.error });
+				resolve({ ok: false, error: message.error, retryWithCdp: true });
 			};
 
 			worker.onerror = (event) => {
 				clearTimeout(timer);
 				void worker.terminate();
-				resolve({ ok: false, error: event.message });
+				resolve({ ok: false, error: event.message, retryWithCdp: true });
 			};
 
 			worker.postMessage({ url, chromePath });
@@ -312,12 +314,12 @@ async function checkWithWebViewWorker(
 async function checkDownDetectorWithWebView(
 	url: string,
 	chromePath?: string,
-): Promise<Signal> {
+): Promise<WebViewResult> {
 	const WebView = getBunWebView();
 	if (WebView === null) {
 		return {
 			ok: false,
-			error: 'Bun.WebView is unavailable; upgrade Bun or run with Node',
+			error: 'Bun.WebView is unavailable; upgrade Bun or run with Node', retryWithCdp: true,
 		};
 	}
 
@@ -328,4 +330,4 @@ async function checkDownDetectorWithWebView(
 }
 
 export { checkDownDetectorWithWebView, checkWithWebView, checkWithWebViewWorker, hasBunWebView, isBunRuntime };
-export type { WebView, WebViewConstructor };
+export type { WebView, WebViewConstructor, WebViewResult };

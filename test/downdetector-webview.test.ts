@@ -1,4 +1,6 @@
-import { checkWithWebView, checkWithWebViewWorker } from '#github-up/lib/downdetector/webview';
+import { checkWithBrowser } from '#github-up/lib/downdetector';
+import { findChrome } from '#github-up/lib/downdetector/chrome';
+import { checkDownDetectorWithWebView, checkWithWebView, checkWithWebViewWorker } from '#github-up/lib/downdetector/webview';
 import { describe, expect, test } from 'bun:test';
 
 const chromeArgv = [
@@ -141,6 +143,101 @@ describe(checkWithWebViewWorker.name, () => {
 	test('returns unavailable instead of hanging when browser navigation stalls', async () => {
 		const result = await checkWithWebViewWorker('about:blank', undefined, 1);
 
-		expect(result).toEqual({ ok: false, error: 'Bun.WebView timed out' });
+		expect(result).toEqual({ ok: false, error: 'Bun.WebView timed out', retryWithCdp: true });
 	});
 });
+
+describe(checkWithBrowser.name, () => {
+	const url = 'https://downdetector.com/status/github/';
+	const chromePath = 'C:\\Test Chrome\\chrome.exe';
+
+	test('uses CDP when a present WebView cannot start', async () => {
+		class UnusableWebView {
+			constructor() {
+				throw new Error('Failed to spawn Chrome');
+			}
+
+			async navigate(): Promise<void> {}
+			async evaluate(): Promise<unknown> {
+				return null;
+			}
+			close(): void {}
+		}
+
+		const result = await checkWithBrowser(
+			url,
+			chromePath,
+			(target, chrome) => checkWithWebView(UnusableWebView, target, chrome),
+			async (target, chrome) => {
+				expect(target).toBe(url);
+				expect(chrome).toBe(chromePath);
+				return { ok: true, down: false };
+			},
+		);
+		expect(result).toEqual({ ok: true, down: false });
+	});
+
+	test('releases a WebView after navigation fails and retains both errors if CDP fails', async () => {
+		let closed = false;
+		class NavigationFailure {
+			async navigate(): Promise<void> {
+				throw new Error('navigation failed');
+			}
+
+			async evaluate(): Promise<unknown> {
+				return null;
+			}
+			close(): void {
+				closed = true;
+			}
+		}
+
+		const result = await checkWithBrowser(
+			url,
+			undefined,
+			(target, chrome) => checkWithWebView(NavigationFailure, target, chrome),
+			async () => {
+				expect(closed).toBe(true);
+				return { ok: false, error: 'no Chrome' };
+			},
+		);
+		expect(result).toEqual({ ok: false, error: 'Bun.WebView: navigation failed; Chrome/CDP: no Chrome' });
+	});
+
+	test('does not launch a second browser when the site reports a challenge', async () => {
+		const challenge = { ok: false, error: 'Cloudflare challenge page' } as const;
+		const result = await checkWithBrowser(url, undefined, async () => challenge, async () => {
+			throw new Error('CDP must not be called for a site challenge');
+		});
+		expect(result).toEqual(challenge);
+	});
+});
+
+const verifyWindowsChrome = process.platform === 'win32' && process.env.GITHUB_UP_VERIFY_WINDOWS_CHROME === '1';
+
+test.skipIf(!verifyWindowsChrome)('Windows WebView and CDP launch discovered and explicit Chrome', async () => {
+	const chromePath = findChrome();
+	if (chromePath === null) throw new Error('Chrome not installed on the Windows runner');
+
+	const fixture = Bun.serve({
+		hostname: '127.0.0.1',
+		port: 0,
+		fetch: () => new Response(
+			'<title>GitHub status</title><h1>GitHub</h1><script>window.PogoConfig = { outage: false };</script>',
+			{ headers: { 'content-type': 'text/html' } },
+		),
+	});
+	try {
+		const url = fixture.url.href;
+		for (const path of [undefined, chromePath]) {
+			expect(await checkDownDetectorWithWebView(url, path)).toEqual({ ok: true, down: false });
+			expect(await checkWithBrowser(url, path, async () => ({
+				ok: false,
+				error: 'simulated WebView launch failure',
+				retryWithCdp: true,
+			}))).toEqual({ ok: true, down: false });
+		}
+	} finally {
+		fixture.stop(true);
+	}
+}, 100_000);

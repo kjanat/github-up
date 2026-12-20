@@ -1,0 +1,26 @@
+---
+name: Windows Chrome
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+permissions:
+  contents: read
+jobs:
+  webview:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        bun:
+          - '1.4.0'
+          - '1.5.0'
+    env:
+      GITHUB_UP_VERIFY_WINDOWS_CHROME: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ matrix.bun }}
+      - run: bun test test/downdetector-webview.test.ts
