@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
-import { checkGitHubSource, summarizeExitCode } from '#github-up/cli/status';
 import { checkGitHub, fetchGitHubSummary } from '#github-up';
+import { checkGitHubSource, summarizeExitCode } from '#github-up/cli/status';
 import { cacheControlHeader, withSummaryBody, withSummaryFixture } from '#test/support/statuspage-fixture.ts';
 
 test('a summary caller can cancel its own fetch and inspect the transport cause', async () => {
@@ -19,22 +19,50 @@ test('a summary caller can cancel its own fetch and inspect the transport cause'
 	expect(result).toMatchObject({ kind: 'unknown', step: 'connect', cause });
 });
 
+test('only the raw summary API forwards explicit request headers', async () => {
+	const options = {
+		headers: new Headers({ 'x-test-header': 'raw-summary' }),
+		fetch: async (_url: URL, init?: RequestInit) =>
+			new Response(new Headers(init?.headers).get('x-test-header') ?? 'no request header', { status: 503 }),
+	};
+
+	expect(await fetchGitHubSummary(options)).toMatchObject({
+		kind: 'unknown',
+		step: 'http',
+		reason: 'Request failed with status code 503: raw-summary',
+	});
+	expect(await checkGitHub(undefined, options)).toMatchObject({
+		kind: 'unknown',
+		reason: 'Request failed with status code 503: no request header',
+		failure: { stage: 'http', status: 503 },
+	});
+});
+
 test('the summary result distinguishes a failed response body from malformed JSON', async () => {
 	const cause = new Error('connection reset mid-body');
 	const broken = new Response(new ReadableStream({ start: (stream) => stream.error(cause) }));
 	expect(await fetchGitHubSummary({ fetch: async () => broken })).toMatchObject({
-		kind: 'unknown', step: 'read', status: 200, cause,
+		kind: 'unknown',
+		step: 'read',
+		status: 200,
+		cause,
 	});
 	expect(await fetchGitHubSummary({ fetch: async () => new Response('{') })).toMatchObject({
-		kind: 'unknown', step: 'parse', status: 200, cause: expect.any(SyntaxError),
+		kind: 'unknown',
+		step: 'parse',
+		status: 200,
+		cause: expect.any(SyntaxError),
 	});
 });
 
 test('preserves a read failure on an HTTP error response', async () => {
 	const cause = new DOMException('deadline expired', 'AbortError');
-	const response = new Response(new ReadableStream({
-		start: (stream) => stream.error(cause),
-	}), { status: 503, statusText: 'Service Unavailable', headers: { 'retry-after': '30' } });
+	const response = new Response(
+		new ReadableStream({
+			start: (stream) => stream.error(cause),
+		}),
+		{ status: 503, statusText: 'Service Unavailable', headers: { 'retry-after': '30' } },
+	);
 
 	const result = await fetchGitHubSummary({ fetch: async () => response });
 	expect(result).toMatchObject({
@@ -162,11 +190,15 @@ describe('checkGitHub', () => {
 		const server = Bun.serve({
 			port: 0,
 			hostname: '127.0.0.1',
-			fetch: () => new Response(new ReadableStream({
-				start(stream) {
-					stream.enqueue(new TextEncoder().encode('{"status":'));
-				},
-			}), { headers: { 'content-type': 'application/json' } }),
+			fetch: () =>
+				new Response(
+					new ReadableStream({
+						start(stream) {
+							stream.enqueue(new TextEncoder().encode('{"status":'));
+						},
+					}),
+					{ headers: { 'content-type': 'application/json' } },
+				),
 		});
 		try {
 			const result = await checkGitHub(server.url, {
@@ -189,11 +221,14 @@ describe('checkGitHub', () => {
 
 	test('preserves a body-read failure and the response headers', async () => {
 		const cause = new Error('stream interrupted');
-		const response = new Response(new ReadableStream({
-			pull(stream) {
-				stream.error(cause);
-			},
-		}), { headers: { 'cache-control': 'no-cache' } });
+		const response = new Response(
+			new ReadableStream({
+				pull(stream) {
+					stream.error(cause);
+				},
+			}),
+			{ headers: { 'cache-control': 'no-cache' } },
+		);
 
 		const result = await checkGitHub(undefined, { fetch: async () => response });
 		expect(result).toMatchObject({

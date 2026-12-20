@@ -2,7 +2,8 @@ import { downdetectorCommand, githubCommand, statusCommand, webCommand } from '#
 import pkg from '#pkg' with { type: 'json' };
 
 import type { CLIBuilder } from '@kjanat/dreamcli';
-import { cli, packageRepositoryUrl } from '@kjanat/dreamcli';
+import { cli } from '@kjanat/dreamcli';
+import { packageRepositoryUrl } from '@kjanat/dreamcli/config';
 
 const repoUrl = packageRepositoryUrl(pkg, { require: true });
 
