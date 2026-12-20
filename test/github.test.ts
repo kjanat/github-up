@@ -81,6 +81,41 @@ describe('checkGitHub', () => {
 		}
 	});
 
+	test('honors a prototype-backed signal and Fetch', async () => {
+		const controller = new AbortController();
+		const cause = new Error('page deadline');
+		let calls = 0;
+
+		class RequestOptions {
+			get signal() {
+				return controller.signal;
+			}
+
+			async fetch(url: URL, init?: RequestInit) {
+				expect(url.pathname).toBe('/api/v2/summary.json');
+				expect(init?.signal).toBe(controller.signal);
+				calls++;
+				return new Response('try again later', { status: 503 });
+			}
+		}
+
+		await withSummaryFixture('github-up.json', async ({ baseUrl, requests }) => {
+			const options = new RequestOptions();
+			expect(await checkGitHub(baseUrl, options)).toMatchObject({
+				kind: 'unknown',
+				failure: { stage: 'http', status: 503 },
+			});
+			controller.abort(cause);
+			expect(await checkGitHub(baseUrl, options)).toEqual({
+				kind: 'unknown',
+				reason: 'page deadline',
+				failure: { stage: 'request', cause },
+			});
+			expect(calls).toBe(1);
+			expect(requests).toEqual([]);
+		});
+	});
+
 	test('does not call Fetch if the signal was already aborted', async () => {
 		const cause = new Error('page deadline');
 		let calls = 0;

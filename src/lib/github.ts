@@ -93,7 +93,7 @@ async function fetchGitHubSummary({
 
 /** Checks GitHub's Statuspage with the schema used by the CLI and browser. */
 async function check(baseUrl: string | URL = GITHUB_STATUS_BASE, options: CheckGitHubOptions = {}): Promise<Result> {
-	const fetched = await fetchGitHubSummary({ ...options, baseUrl });
+	const fetched = await fetchGitHubSummary({ baseUrl, fetch: options.fetch, signal: options.signal });
 	if (fetched.kind === 'unknown') {
 		const { reason, headers, cause } = fetched;
 		switch (fetched.step) {
