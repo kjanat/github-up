@@ -104,6 +104,10 @@
 			}
 		]
 	},
+	"volta": {
+		"node": "26.5.0",
+		"npm": "11.21.3"
+	},
 	"publishConfig": {
 		"access": "public",
 		"tag": "latest"
