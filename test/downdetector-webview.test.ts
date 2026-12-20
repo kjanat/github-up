@@ -1,6 +1,6 @@
 import { checkWithBrowser } from '#github-up/lib/downdetector';
 import { findChrome } from '#github-up/lib/downdetector/chrome';
-import { checkDownDetectorWithWebView, checkWithWebView, checkWithWebViewWorker } from '#github-up/lib/downdetector/webview';
+import { checkDownDetectorWithWebView, checkWithWebView } from '#github-up/lib/downdetector/webview';
 import { describe, expect, test } from 'bun:test';
 
 const chromeArgv = [
@@ -137,13 +137,28 @@ describe(checkWithWebView.name, () => {
 		expect(evaluateCount).toBe(1);
 		expect(closed).toBe(true);
 	});
-});
 
-describe(checkWithWebViewWorker.name, () => {
-	test('returns unavailable instead of hanging when browser navigation stalls', async () => {
-		const result = await checkWithWebViewWorker('about:blank', undefined, 1);
+	test('times out stalled navigation and closes the WebView before falling back', async () => {
+		let closed = false;
+
+		class StalledWebView {
+			navigate(): Promise<void> {
+				return new Promise(() => {});
+			}
+
+			async evaluate(): Promise<unknown> {
+				throw new Error('should not evaluate before navigating');
+			}
+
+			close(): void {
+				closed = true;
+			}
+		}
+
+		const result = await checkWithWebView(StalledWebView, 'about:blank', undefined, 1);
 
 		expect(result).toEqual({ ok: false, error: 'Bun.WebView timed out', retryWithCdp: true });
+		expect(closed).toBe(true);
 	});
 });
 
@@ -222,20 +237,23 @@ test.skipIf(!verifyWindowsChrome)('Windows WebView and CDP launch discovered and
 	const fixture = Bun.serve({
 		hostname: '127.0.0.1',
 		port: 0,
-		fetch: () => new Response(
-			'<title>GitHub status</title><h1>GitHub</h1><script>window.PogoConfig = { outage: false };</script>',
-			{ headers: { 'content-type': 'text/html' } },
-		),
+		fetch: () =>
+			new Response(
+				'<title>GitHub status</title><h1>GitHub</h1><script>window.PogoConfig = { outage: false };</script>',
+				{ headers: { 'content-type': 'text/html' } },
+			),
 	});
 	try {
 		const url = fixture.url.href;
 		for (const path of [undefined, chromePath]) {
 			expect(await checkDownDetectorWithWebView(url, path)).toEqual({ ok: true, down: false });
-			expect(await checkWithBrowser(url, path, async () => ({
-				ok: false,
-				error: 'simulated WebView launch failure',
-				retryWithCdp: true,
-			}))).toEqual({ ok: true, down: false });
+			expect(
+				await checkWithBrowser(url, path, async () => ({
+					ok: false,
+					error: 'simulated WebView launch failure',
+					retryWithCdp: true,
+				})),
+			).toEqual({ ok: true, down: false });
 		}
 	} finally {
 		fixture.stop(true);
