@@ -27,4 +27,4 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with: { bun-version: "${{ matrix.bun }}" }
-      - run: bun test test/downdetector-*.test.ts
+      - run: bun test test/downdetector
