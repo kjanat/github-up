@@ -1,26 +1,22 @@
 ---
-name: Windows Chrome
+name: Chrome Webview (bun)
 on:
   pull_request:
-  push:
-    branches:
-      - master
+    branches: [**/*webview*/**]
 permissions:
   contents: read
 jobs:
   webview:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runsOn }}
     timeout-minutes: 5
     strategy:
       matrix:
-        bun:
-          - '1.4.0'
-          - '1.5.0'
+        bun: ['1.4.0', '1.5.0']
+        runsOn: [ubuntu-latest, windows-latest, macos-latest]
     env:
       GITHUB_UP_VERIFY_WINDOWS_CHROME: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: ${{ matrix.bun }}
+        with: { bun-version: "${{ matrix.bun }}" }
       - run: bun test test/downdetector-webview.test.ts
