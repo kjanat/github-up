@@ -6,7 +6,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
 	BROWSER_CANDIDATES,
-	BROWSER_CANDIDATES_WIN,
 	CHROME_PATH_ENV,
 	MACOS_CHROME_PATHS,
 	WINDOWS_CHROME_ROOT_ENV_VARS,
@@ -29,11 +28,10 @@ type LaunchBrowserResult =
 	| { ok: false; error: string };
 
 /** Resolves an executable name against `$PATH` using the platform's lookup tool. */
-function lookupOnPath(tool: string, names: readonly string[]): string | null {
+function lookupOnPath(names: readonly string[]): string | null {
 	for (const name of names) {
-		const result = spawnSync(tool, [name]);
+		const result = spawnSync('which', [name]);
 		if (result.status === 0 && result.stdout) {
-			// `where.exe` may return several lines; the first hit wins.
 			const first = result.stdout.toString().split(/\r?\n/)[0]?.trim();
 			if (first) return first;
 		}
@@ -51,18 +49,23 @@ function firstExisting(candidates: readonly string[]): string | null {
 	return null;
 }
 
-/** Builds the default Windows install paths from the program-files style env roots. */
-function windowsInstallPaths(): string[] {
-	const paths: string[] = [];
+function isAbsoluteWindowsPath(path: string): boolean {
+	// A single leading separator uses the current drive.
+	return win32.isAbsolute(path) && win32.parse(path).root.length > 1;
+}
+
+/** Searches known install directories only, never the working directory or PATH. */
+function findWindowsChrome(env = process.env, exists: (path: string) => boolean = existsSync): string | null {
 	for (const rootVar of WINDOWS_CHROME_ROOT_ENV_VARS) {
-		const root = process.env[rootVar];
-		if (!root) continue;
+		const root = env[rootVar];
+		if (!root || !isAbsoluteWindowsPath(root)) continue;
 		for (const segments of WINDOWS_CHROME_SUFFIX_SEGMENTS) {
-			paths.push(win32.join(root, ...segments));
+			const candidate = win32.join(root, ...segments);
+			if (exists(candidate)) return candidate;
 		}
 	}
 
-	return paths;
+	return null;
 }
 
 /**
@@ -70,7 +73,7 @@ function windowsInstallPaths(): string[] {
  *
  * Resolution order: explicit `chromePath` argument, then the
  * {@link CHROME_PATH_ENV} environment variable, then platform discovery
- * (`where.exe` + default install dirs on Windows, `which` + app bundles on
+ * (standard install directories on Windows, `which` + app bundles on
  * macOS, `which` elsewhere).
  */
 function findChrome(chromePath?: string): string | null {
@@ -80,39 +83,35 @@ function findChrome(chromePath?: string): string | null {
 	}
 
 	if (process.platform === 'win32') {
-		return (
-			lookupOnPath('where.exe', BROWSER_CANDIDATES_WIN)
-				?? firstExisting(windowsInstallPaths())
-		);
+		return findWindowsChrome();
 	}
 
 	if (process.platform === 'darwin') {
 		return (
-			lookupOnPath('which', BROWSER_CANDIDATES)
+			lookupOnPath(BROWSER_CANDIDATES)
 				?? firstExisting(MACOS_CHROME_PATHS)
 		);
 	}
 
-	return lookupOnPath('which', BROWSER_CANDIDATES);
+	return lookupOnPath(BROWSER_CANDIDATES);
 }
 
 /** Waits for the Chrome DevTools Protocol (CDP) endpoint to become available at the specified base URL within a given timeout.
  *
  * @param base - The base URL of the CDP endpoint, e.g., `'http://localhost:9222'`.
- * @param timeoutMs - The maximum time to wait for the CDP endpoint to become available, in milliseconds.
+ * @param signal - The deadline for the CDP endpoint to become available.
  * @returns A promise that resolves to `true` if the CDP endpoint became available within the timeout, or `false` if it did not.
  */
-async function waitForCdp(base: string, timeoutMs: number): Promise<boolean> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
+async function waitForCdp(base: string, signal: AbortSignal): Promise<boolean> {
+	while (!signal.aborted) {
 		try {
-			const response = await fetch(`${base}/json/version`);
+			const response = await fetch(`${base}/json/version`, { signal });
 			if (response.ok) return true;
 		} catch {
 			// retry until deadline
 		}
 
-		await sleep(100);
+		if (!signal.aborted) await sleep(100);
 	}
 
 	return false;
@@ -152,9 +151,10 @@ async function readDevToolsPort(
 /** Launches a headless Chrome browser with a temporary user data directory and remote debugging enabled.
  *
  * @param chrome - The path to the Chrome executable to launch.
+ * @param signal - An optional overall deadline to honor during startup.
  * @returns A promise that resolves to a `LaunchBrowserResult` indicating success or failure, including the launched browser instance on success or an error message on failure.
  */
-async function launchBrowser(chrome: string): Promise<LaunchBrowserResult> {
+async function launchBrowser(chrome: string, signal?: AbortSignal): Promise<LaunchBrowserResult> {
 	let userDataDir: string;
 	try {
 		userDataDir = mkdtempSync(join(tmpdir(), 'github-up-'));
@@ -205,7 +205,8 @@ async function launchBrowser(chrome: string): Promise<LaunchBrowserResult> {
 	}
 
 	const base = `http://localhost:${outcome}`;
-	if (!(await waitForCdp(base, 5000))) {
+	const ready = AbortSignal.timeout(5000);
+	if (!(await waitForCdp(base, signal ? AbortSignal.any([signal, ready]) : ready))) {
 		cleanupBrowser(proc, userDataDir);
 		return { ok: false, error: 'CDP endpoint never came up' };
 	}
@@ -222,8 +223,11 @@ function cleanupBrowser(proc: ChildProcess, userDataDir: string): void {
 	// `proc.kill()` only signals the parent. On Windows, Chrome's child
 	// processes keep handles on the user-data-dir, so we kill the whole tree
 	// (taskkill /t) to release the locks before removing the directory.
-	if (process.platform === 'win32' && proc.pid !== undefined) {
-		spawnSync('taskkill', ['/pid', String(proc.pid), '/t', '/f']);
+	const systemRoot = process.env.SystemRoot;
+	if (process.platform === 'win32' && proc.pid !== undefined && systemRoot && isAbsoluteWindowsPath(systemRoot)) {
+		const taskkill = win32.join(systemRoot, 'System32', 'taskkill.exe');
+		const result = spawnSync(taskkill, ['/pid', String(proc.pid), '/t', '/f'], { timeout: 2000 });
+		if (result.status !== 0) proc.kill();
 	} else {
 		proc.kill();
 	}
@@ -242,5 +246,5 @@ function cleanupBrowser(proc: ChildProcess, userDataDir: string): void {
 	}
 }
 
-export { cleanupBrowser, findChrome, launchBrowser };
+export { cleanupBrowser, findChrome, findWindowsChrome, launchBrowser };
 export type { LaunchedBrowser };

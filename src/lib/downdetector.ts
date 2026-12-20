@@ -40,6 +40,8 @@ async function checkWithBrowser(
 	return { ok: false, error: `Bun.WebView: ${result.error}; Chrome/CDP: ${fallback.error}` };
 }
 
+const CDP_ATTEMPT_TIMEOUT_MS = 40_000;
+
 async function checkWithCdp(url: string, chromePath?: string): Promise<Signal> {
 	const chrome = findChrome(chromePath);
 	if (chrome === null) {
@@ -49,7 +51,8 @@ async function checkWithCdp(url: string, chromePath?: string): Promise<Signal> {
 		};
 	}
 
-	const launched = await launchBrowser(chrome);
+	const signal = AbortSignal.timeout(CDP_ATTEMPT_TIMEOUT_MS);
+	const launched = await launchBrowser(chrome, signal);
 	if (!launched.ok) {
 		return launched;
 	}
@@ -58,14 +61,15 @@ async function checkWithCdp(url: string, chromePath?: string): Promise<Signal> {
 		browser: { proc, userDataDir, base },
 	} = launched;
 
+	let closeTarget: (() => void) | undefined;
 	try {
-		const target = await openCdpTarget(base, url);
+		const target = await openCdpTarget(base, url, signal);
 		if (!target.ok) {
 			return target;
 		}
 
-		const result = await pollPogoSnapshot(target.send, 20000);
-		target.close();
+		closeTarget = target.close;
+		const result = await pollPogoSnapshot(target.send, 20_000, signal);
 
 		if (result === null) {
 			return { ok: false, error: 'CF challenge not cleared in time' };
@@ -89,10 +93,15 @@ async function checkWithCdp(url: string, chromePath?: string): Promise<Signal> {
 
 		return { ok: true, down: false };
 	} catch (error) {
+		if (signal.aborted) return { ok: false, error: 'Chrome/CDP check timed out' };
 		const message = error instanceof Error ? error.message : String(error);
 		return { ok: false, error: message };
 	} finally {
-		cleanupBrowser(proc, userDataDir);
+		try {
+			closeTarget?.();
+		} finally {
+			cleanupBrowser(proc, userDataDir);
+		}
 	}
 }
 

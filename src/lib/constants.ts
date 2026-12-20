@@ -28,13 +28,6 @@ const BROWSER_CANDIDATES = [
 	'microsoft-edge',
 ] as const;
 
-/** Executable names to probe via `where.exe` when locating a Chromium-family binary on Windows. */
-const BROWSER_CANDIDATES_WIN = [
-	'chrome.exe',
-	'msedge.exe',
-	'brave.exe',
-] as const;
-
 /** Default Windows install locations as path segments, joined against a
  * program-files style root at the call site (kept as segments so no embedded
  * backslash path reads as a high-entropy literal). */
@@ -64,7 +57,6 @@ const MACOS_CHROME_PATHS = [
 
 export {
 	BROWSER_CANDIDATES,
-	BROWSER_CANDIDATES_WIN,
 	CHROME_PATH_ENV,
 	DOWNDETECTOR_URL,
 	EXIT_CODES,

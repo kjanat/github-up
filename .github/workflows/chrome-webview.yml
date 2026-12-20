@@ -5,8 +5,11 @@ on:
     paths:
       - '.github/workflows/chrome-webview.yml'
       - 'src/lib/downdetector.ts'
+      - 'src/lib/constants.ts'
       - 'src/lib/downdetector/**'
       - 'test/downdetector-webview.test.ts'
+      - 'test/downdetector-cdp.test.ts'
+      - 'test/downdetector-chrome.test.ts'
 permissions:
   contents: read
 jobs:
@@ -24,4 +27,4 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
         with: { bun-version: "${{ matrix.bun }}" }
-      - run: bun test test/downdetector-webview.test.ts
+      - run: bun test test/downdetector-webview.test.ts test/downdetector-cdp.test.ts test/downdetector-chrome.test.ts

@@ -12,6 +12,13 @@ type SentMessage = {
 	params?: Record<string, unknown>;
 };
 
+function stubTargetResponse(): void {
+	globalThis.fetch = Object.assign(
+		async () => Response.json({ webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/1' }),
+		{ preconnect: originalFetch.preconnect },
+	);
+}
+
 afterEach(() => {
 	globalThis.fetch = originalFetch;
 	globalThis.WebSocket = originalWebSocket;
@@ -29,6 +36,85 @@ describe(launchBrowser.name, () => {
 });
 
 describe(openCdpTarget.name, () => {
+	test('aborts a stalled target request', async () => {
+		const controller = new AbortController();
+		const cause = new Error('CDP budget expired');
+		const requested = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<Response>();
+		const server = Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: () => {
+				requested.resolve();
+				return release.promise;
+			},
+		});
+
+		try {
+			const pending = openCdpTarget(server.url.origin, DOWNDETECTOR_URL, controller.signal);
+			await requested.promise;
+			controller.abort(cause);
+			await expect(pending).rejects.toBe(cause);
+		} finally {
+			release.resolve(new Response());
+			server.stop(true);
+		}
+	});
+
+	test('closes a WebSocket that has not opened when the budget expires', async () => {
+		let closed = false;
+		class UnopenedWebSocket {
+			close(): void {
+				closed = true;
+			}
+		}
+
+		stubTargetResponse();
+		globalThis.WebSocket = UnopenedWebSocket as unknown as typeof WebSocket;
+
+		await expect(openCdpTarget(
+			'http://127.0.0.1:9222',
+			DOWNDETECTOR_URL,
+			AbortSignal.timeout(20),
+		)).rejects.toMatchObject({ name: 'TimeoutError' });
+		expect(closed).toBe(true);
+	});
+
+	test('cancels a pending navigation command and closes its socket', async () => {
+		let closed = false;
+		const controller = new AbortController();
+		const cause = new Error('CDP budget expired');
+		class StalledWebSocket {
+			onopen: (() => void) | null = null;
+			onmessage: ((event: { data: string }) => void) | null = null;
+
+			constructor() {
+				queueMicrotask(() => this.onopen?.());
+			}
+
+			send(data: string): void {
+				const command = JSON.parse(data) as SentMessage;
+				queueMicrotask(() => {
+					if (command.method === 'Page.navigate') controller.abort(cause);
+					else this.onmessage?.({ data: JSON.stringify({ id: command.id }) });
+				});
+			}
+
+			close(): void {
+				closed = true;
+			}
+		}
+
+		stubTargetResponse();
+		globalThis.WebSocket = StalledWebSocket as unknown as typeof WebSocket;
+		await expect(openCdpTarget(
+			'http://127.0.0.1:9222',
+			DOWNDETECTOR_URL,
+			controller.signal,
+		)).rejects.toBe(cause);
+		expect(closed).toBe(true);
+	});
+
 	test('creates a blank target and navigates after attaching', async () => {
 		const requests: { method: string; url: string }[] = [];
 		const sentMessages: SentMessage[] = [];
@@ -72,6 +158,7 @@ describe(openCdpTarget.name, () => {
 		const target = await openCdpTarget(
 			'http://127.0.0.1:9222',
 			DOWNDETECTOR_URL,
+			AbortSignal.timeout(1000),
 		);
 
 		expect(target.ok).toBe(true);
