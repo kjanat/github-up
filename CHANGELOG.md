@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog], and this project adheres to [Semantic
 
 ## [Unreleased]
 
+- Chrome discovery finds `chromium-browser`, works without the `which` command
+  and skips relative `PATH` entries.
+- On Windows, discovery prefers a per-user Chrome over a system-wide Edge.
+- If the path in `--chrome` or `GITHUB_UP_CHROME` is not an executable file,
+  the error names that path.
+
 ## [0.2.0] - 2026-12-20
 
 - `checkGitHub` accepts an abort signal and a custom Fetch implementation.

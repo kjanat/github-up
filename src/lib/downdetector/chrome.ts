@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import {
@@ -27,23 +27,24 @@ type LaunchBrowserResult =
 	| { ok: true; browser: LaunchedBrowser }
 	| { ok: false; error: string };
 
-/** Resolves an executable name against `$PATH` using the platform's lookup tool. */
-function lookupOnPath(names: readonly string[]): string | null {
-	for (const name of names) {
-		const result = spawnSync('which', [name]);
-		if (result.status === 0 && result.stdout) {
-			const first = result.stdout.toString().split(/\r?\n/)[0]?.trim();
-			if (first) return first;
-		}
+/** Whether `path` is a regular file that the current user can execute. */
+function isExecutableFile(path: string): boolean {
+	try {
+		accessSync(path, constants.X_OK);
+		return statSync(path).isFile();
+	} catch {
+		return false;
 	}
-
-	return null;
 }
 
-/** Returns the first path in `candidates` that exists on disk, or null. */
-function firstExisting(candidates: readonly string[]): string | null {
-	for (const candidate of candidates) {
-		if (candidate && existsSync(candidate)) return candidate;
+/** Searches the absolute `$PATH` directories for each name, in order of preference. */
+function lookupOnPath(names: readonly string[], path = '', isExecutable = isExecutableFile): string | null {
+	const directories = path.split(posix.delimiter).filter(posix.isAbsolute);
+	for (const name of names) {
+		for (const directory of directories) {
+			const candidate = posix.join(directory, name);
+			if (isExecutable(candidate)) return candidate;
+		}
 	}
 
 	return null;
@@ -55,13 +56,13 @@ function isAbsoluteWindowsPath(path: string): boolean {
 }
 
 /** Searches known install directories only, never the working directory or PATH. */
-function findWindowsChrome(env = process.env, exists: (path: string) => boolean = existsSync): string | null {
-	for (const rootVar of WINDOWS_CHROME_ROOT_ENV_VARS) {
-		const root = env[rootVar];
-		if (!root || !isAbsoluteWindowsPath(root)) continue;
-		for (const segments of WINDOWS_CHROME_SUFFIX_SEGMENTS) {
+function findWindowsChrome(env = process.env, isExecutable = isExecutableFile): string | null {
+	for (const segments of WINDOWS_CHROME_SUFFIX_SEGMENTS) {
+		for (const rootVar of WINDOWS_CHROME_ROOT_ENV_VARS) {
+			const root = env[rootVar];
+			if (!root || !isAbsoluteWindowsPath(root)) continue;
 			const candidate = win32.join(root, ...segments);
-			if (exists(candidate)) return candidate;
+			if (isExecutable(candidate)) return candidate;
 		}
 	}
 
@@ -73,27 +74,23 @@ function findWindowsChrome(env = process.env, exists: (path: string) => boolean 
  *
  * Resolution order: explicit `chromePath` argument, then the
  * {@link CHROME_PATH_ENV} environment variable, then platform discovery
- * (standard install directories on Windows, `which` + app bundles on
- * macOS, `which` elsewhere).
+ * (standard install directories on Windows, `$PATH` + app bundles on
+ * macOS, `$PATH` elsewhere).
  */
-function findChrome(chromePath?: string): string | null {
-	const override = chromePath ?? process.env[CHROME_PATH_ENV];
-	if (override) {
-		return existsSync(override) ? override : null;
-	}
+function findChrome(
+	chromePath?: string,
+	env = process.env,
+	platform = process.platform,
+	isExecutable = isExecutableFile,
+): string | null {
+	const override = chromePath ?? env[CHROME_PATH_ENV];
+	if (override) return isExecutable(override) ? override : null;
+	if (platform === 'win32') return findWindowsChrome(env, isExecutable);
 
-	if (process.platform === 'win32') {
-		return findWindowsChrome();
-	}
+	const onPath = lookupOnPath(BROWSER_CANDIDATES, env.PATH, isExecutable);
+	if (onPath !== null || platform !== 'darwin') return onPath;
 
-	if (process.platform === 'darwin') {
-		return (
-			lookupOnPath(BROWSER_CANDIDATES)
-				?? firstExisting(MACOS_CHROME_PATHS)
-		);
-	}
-
-	return lookupOnPath(BROWSER_CANDIDATES);
+	return MACOS_CHROME_PATHS.find((path) => isExecutable(path)) ?? null;
 }
 
 /** Waits for the Chrome DevTools Protocol (CDP) endpoint to become available at the specified base URL within a given timeout.

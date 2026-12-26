@@ -1,4 +1,4 @@
-import { DOWNDETECTOR_URL } from '#github-up/lib/constants';
+import { CHROME_PATH_ENV, DOWNDETECTOR_URL } from '#github-up/lib/constants';
 import { openCdpTarget } from '#github-up/lib/downdetector/cdp';
 import { cleanupBrowser, findChrome, launchBrowser } from '#github-up/lib/downdetector/chrome';
 import { detectPossibleProblemsNote, pollPogoSnapshot } from '#github-up/lib/downdetector/snapshot';
@@ -42,14 +42,16 @@ async function checkWithBrowser(
 
 const CDP_ATTEMPT_TIMEOUT_MS = 40_000;
 
+function chromeNotFoundMessage(chromePath?: string): string {
+	const override = chromePath ?? process.env[CHROME_PATH_ENV];
+	return override
+		? `no Chrome/Chromium executable at ${override}`
+		: `no Chrome/Chromium found; set ${CHROME_PATH_ENV} or pass --chrome <path>`;
+}
+
 async function checkWithCdp(url: string, chromePath?: string): Promise<Signal> {
 	const chrome = findChrome(chromePath);
-	if (chrome === null) {
-		return {
-			ok: false,
-			error: 'no Chrome/Chromium found; set GITHUB_UP_CHROME or pass --chrome <path>',
-		};
-	}
+	if (chrome === null) return { ok: false, error: chromeNotFoundMessage(chromePath) };
 
 	const signal = AbortSignal.timeout(CDP_ATTEMPT_TIMEOUT_MS);
 	const launched = await launchBrowser(chrome, signal);

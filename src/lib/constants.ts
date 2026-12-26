@@ -18,11 +18,12 @@ const DOWNDETECTOR_URL = 'https://downdetector.com/status/github/';
 /** Environment variable pointing at a custom Chrome/Chromium binary. */
 const CHROME_PATH_ENV = 'GITHUB_UP_CHROME';
 
-/** Executable names to probe via `which` when locating a Chromium-family binary (Unix/macOS). */
+/** Executable names to look up on `$PATH` when locating a Chromium-family binary (Unix/macOS). */
 const BROWSER_CANDIDATES = [
 	'google-chrome-stable',
 	'google-chrome',
 	'chromium',
+	'chromium-browser',
 	'brave',
 	'microsoft-edge-stable',
 	'microsoft-edge',
